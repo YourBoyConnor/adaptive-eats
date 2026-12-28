@@ -4,6 +4,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 import warnings
 import openai
@@ -18,17 +19,17 @@ app = FastAPI(title="AdaptiveEats", description="AI-powered recipe adaptation fo
 # Add CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
+    allow_origin=[
         "http://localhost:3000", 
         "http://127.0.0.1:3000",
         "https://adaptive-eats.vercel.app",  # Production frontend URL
         "https://adaptive-eats-frontend.vercel.app",  # Alternative Vercel URL
         "https://adaptive-eats-5ay32vf9l-yourboyconnors-projects.vercel.app",  # Your actual Vercel URL
-        "https://*.vercel.app",  # Vercel preview URLs
         "https://adaptive-eats-git-main.vercel.app",  # Vercel branch URLs
         "https://www.adaptive-eats.com",
         "https://adaptive-eats.com",
     ],
+    allow_origin_regex=r"https://adaptive-eats-[a-z0-9-]+-yourboyconnors-projects\.vercel\.app",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],  # Explicitly allow OPTIONS
     allow_headers=["*"],  # Allow all headers
@@ -138,7 +139,7 @@ def adapt_recipe_with_ai(recipe_text: str, dietary_restrictions: List[str], alle
     
     try:
         response = client.chat.completions.create(
-            model="gpt-3.5-turbo",
+            model="gpt-4o-mini",
             messages=[{"role": "user", "content": prompt}],
             max_tokens=1500,
             temperature=0.7
@@ -334,8 +335,7 @@ def generate_recipe_from_image_with_ai(image_data_url: str, dietary_restrictions
 
 @app.get("/", response_class=HTMLResponse)
 async def read_root(request: Request):
-    return templates.TemplateResponse("index.html", {
-        "request": request, 
+    return templates.TemplateResponse(request, "index.html", {
         "dietary_options": DIETARY_OPTIONS,
         "allergy_options": ALLERGY_OPTIONS
     })
@@ -353,7 +353,7 @@ async def adapt_recipe_options():
     return {"message": "OK"}
 
 @app.post("/adapt-recipe", response_model=RecipeResponse)
-async def adapt_recipe(request: RecipeRequest):
+def adapt_recipe(request: RecipeRequest):
     """
     Adapt a recipe for a specific dietary restriction
     """
@@ -398,7 +398,8 @@ async def adapt_from_image(
         b64 = base64.b64encode(content).decode("utf-8")
         data_url = f"data:{mime_type};base64,{b64}"
 
-        adapted_recipe, substitutions, nutrition = generate_recipe_from_image_with_ai(
+        adapted_recipe, substitutions, nutrition = await run_in_threadpool(
+            generate_recipe_from_image_with_ai,
             data_url,
             dietary_restrictions,
             allergies,
