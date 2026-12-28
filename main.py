@@ -19,20 +19,18 @@ app = FastAPI(title="AdaptiveEats", description="AI-powered recipe adaptation fo
 # Add CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origin=[
-        "http://localhost:3000", 
+    allow_origins=[
+        "http://localhost:3000",
         "http://127.0.0.1:3000",
-        "https://adaptive-eats.vercel.app",  # Production frontend URL
-        "https://adaptive-eats-frontend.vercel.app",  # Alternative Vercel URL
-        "https://adaptive-eats-5ay32vf9l-yourboyconnors-projects.vercel.app",  # Your actual Vercel URL
-        "https://adaptive-eats-git-main.vercel.app",  # Vercel branch URLs
+        "https://adaptive-eats.vercel.app",
+        "https://adaptive-eats-frontend.vercel.app",
         "https://www.adaptive-eats.com",
         "https://adaptive-eats.com",
     ],
     allow_origin_regex=r"https://adaptive-eats-[a-z0-9-]+-yourboyconnors-projects\.vercel\.app",
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],  # Explicitly allow OPTIONS
-    allow_headers=["*"],  # Allow all headers
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
 )
 
 # Templates
