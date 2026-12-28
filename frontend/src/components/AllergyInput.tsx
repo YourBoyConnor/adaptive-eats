@@ -14,10 +14,11 @@ export function AllergyInput({ allergies, onChange }: AllergyInputProps) {
 
   const addAllergy = (allergy: string) => {
     const trimmed = allergy.trim();
-    if (trimmed && !allergies.includes(trimmed)) {
+    if (!trimmed) return;
+    if (!allergies.some(a => a.toLowerCase() === trimmed.toLowerCase())) {
       onChange([...allergies, trimmed]);
-      setInputValue('');
     }
+    setInputValue('');
   };
 
   const removeAllergy = (allergyToRemove: string) => {
@@ -63,6 +64,7 @@ export function AllergyInput({ allergies, onChange }: AllergyInputProps) {
         </AnimatePresence>
         <input
           type="text"
+          name="pendingAllergy"
           value={inputValue}
           onChange={(e) => setInputValue(e.target.value)}
           onKeyPress={handleKeyPress}

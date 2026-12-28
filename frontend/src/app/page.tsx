@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, lazy, Suspense } from 'react';
+import { useRef, useState, useEffect, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   CameraIcon, 
@@ -10,7 +10,6 @@ import {
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { trackRecipeAdaptation } from '@/components/Analytics';
 import { PerformanceDashboard } from '@/components/PerformanceDashboard';
-import { abTesting, initializeABTests } from '@/utils/ABTesting';
 import Image from 'next/image';
 
 // Lazy load heavy components
@@ -27,6 +26,21 @@ interface RecipeResponse {
   nutrition_facts: string[];
 }
 
+async function shrinkImage(file: File): Promise<File> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1280 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob(resolve, 'image/jpeg', 0.8)
+  );
+  if (!blob) throw new Error('Could not process image');
+  return new File([blob], 'photo.jpg', { type: 'image/jpeg' });
+}
+
 export default function Home() {
   const [recipe, setRecipe] = useState('');
   const [dietaryRestrictions, setDietaryRestrictions] = useState<string[]>([]);
@@ -37,141 +51,80 @@ export default function Home() {
   const [result, setResult] = useState<RecipeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showCamera, setShowCamera] = useState(false);
-  const [abTestConfig, setAbTestConfig] = useState<{ variant?: string; text?: string; style?: string; size?: string } | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
 
   const dietaryOptions = [
     'vegan', 'vegetarian', 'gluten-free', 'keto', 'paleo', 
     'dairy-free', 'nut-free', 'low-sodium', 'diabetic-friendly'
   ];
 
-  // Initialize A/B tests
-  useEffect(() => {
-    initializeABTests();
-    
-    // Get A/B test configuration
-    const ctaTest = abTesting.getVariant('cta_button');
-    if (ctaTest) {
-      setAbTestConfig(ctaTest.config);
-    }
-  }, []);
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      setImageFile(file);
-      setImagePreview(URL.createObjectURL(file));
+    if (!file) return;
+    try {
+      const small = await shrinkImage(file);
+      setImageFile(small);
+      setImagePreview(URL.createObjectURL(small));
+      setError(null);
+    } catch {
+      setError("Couldn't read that image. Please try a JPG or PNG.");
     }
   };
+
+  const stopCamera = () => {
+  streamRef.current?.getTracks().forEach((track) => track.stop());
+  streamRef.current = null;
+  setShowCamera(false);
+};
 
   const captureFromCamera = async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ 
-        video: { 
-          facingMode: 'environment',
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
-        } 
+      streamRef.current = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
       });
-      
       setShowCamera(true);
-      
-      // Use useEffect-like behavior with a ref
-      const setupCamera = () => {
-        const container = document.getElementById('camera-container');
-        if (container) {
-          container.innerHTML = `
-            <div class="space-y-4">
-              <video id="camera-video" autoplay playsinline style="width: 100%; max-height: 400px; border-radius: 0.75rem; object-fit: cover;"></video>
-              <div class="flex gap-4 justify-center">
-                <button id="capture-btn" class="px-6 py-3 bg-red-500 text-white rounded-lg hover:bg-red-600 transition-colors font-medium">
-                  📸 Capture Photo
-                </button>
-                <button id="cancel-btn" class="px-6 py-3 bg-gray-500 text-white rounded-lg hover:bg-gray-600 transition-colors font-medium">
-                  ❌ Cancel
-                </button>
-              </div>
-            </div>
-          `;
-          
-          const video = document.getElementById('camera-video') as HTMLVideoElement;
-          const captureBtn = document.getElementById('capture-btn');
-          const cancelBtn = document.getElementById('cancel-btn');
-          
-          if (video) {
-            video.srcObject = stream;
-          }
-          
-          if (captureBtn) {
-            captureBtn.onclick = () => capturePhoto(video, stream);
-          }
-          
-          if (cancelBtn) {
-            cancelBtn.onclick = () => {
-              stream.getTracks().forEach(track => track.stop());
-              setShowCamera(false);
-            };
-          }
-        }
-      };
-      
-      // Setup camera after state update
-      setTimeout(setupCamera, 100);
     } catch {
-      alert('Camera access denied or not available. Please use file upload instead.');
+      setError('Camera not available. Please upload a file instead.');
     }
   };
 
-  const capturePhoto = (video: HTMLVideoElement, stream: MediaStream) => {
+  const capturePhoto = () => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth) return;
     const canvas = document.createElement('canvas');
-    const context = canvas.getContext('2d');
-    
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
-    
-    if (context) {
-      context.drawImage(video, 0, 0);
-      
-      canvas.toBlob((blob) => {
-        if (blob) {
-          const file = new File([blob], 'camera-capture.jpg', { type: 'image/jpeg' });
-          setImageFile(file);
-          setImagePreview(URL.createObjectURL(blob));
-        }
-      }, 'image/jpeg', 0.8);
-    }
-    
-    // Stop camera stream
-    stream.getTracks().forEach(track => track.stop());
-    setShowCamera(false);
-    
-    // Clear camera container
-    const container = document.getElementById('camera-container');
-    if (container) {
-      container.innerHTML = '';
-    }
+    canvas.getContext('2d')!.drawImage(video, 0, 0);
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      setImageFile(new File([blob], 'camera-capture.jpg', { type: 'image/jpeg' }));
+      setImagePreview(URL.createObjectURL(blob));
+    }, 'image/jpeg', 0.8);
+    stopCamera();
   };
+
+  useEffect(() => {
+    if (showCamera && videoRef.current) videoRef.current.srcObject = streamRef.current;
+  }, [showCamera]);
+
+  useEffect(() => () => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+  }, []);
 
   const removeImage = () => {
     setImageFile(null);
     setImagePreview(null);
   };
 
-  // Cleanup camera stream when component unmounts or showCamera changes
-  useEffect(() => {
-    return () => {
-      if (showCamera) {
-        // Cleanup any active camera streams
-        navigator.mediaDevices.getUserMedia({ video: true }).then(stream => {
-          stream.getTracks().forEach(track => track.stop());
-        }).catch(() => {
-          // Ignore errors during cleanup
-        });
-      }
-    };
-  }, [showCamera]);
-
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+
+    const pending = String(new FormData(e.currentTarget).get('pendingAllergy') ?? '').trim();
+    if (pending) {
+      setError(`Press Enter to add "${pending}" as an allergy, or clear the box first.`);
+      return;
+    }
     
     if (!recipe.trim() && !imageFile) {
       setError('Please enter a recipe or choose an image.');
@@ -220,7 +173,9 @@ export default function Home() {
       }
 
       if (!response.ok) {
-        throw new Error('Failed to adapt recipe');
+        const body = await response.json().catch(() => ({}));
+        const message = typeof body.detail === 'string' ? body.detail : body.error;
+        throw new Error(message || 'Failed to adapt recipe');
       }
 
       const data = await response.json();
@@ -229,16 +184,11 @@ export default function Home() {
       // Track successful recipe adaptation
       trackRecipeAdaptation({
         method: imageFile ? 'image' : 'text',
-        dietaryRestrictions,
-        allergies,
+        dietaryRestrictionCount: dietaryRestrictions.length,
+        allergyCount: allergies.length,
         hasImage: !!imageFile,
         success: true,
       });
-
-      // Track A/B test conversion
-      if (abTestConfig) {
-        abTesting.trackConversion('cta_button', abTestConfig.variant || 'control', 'recipe_adaptation_success');
-      }
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'An error occurred';
       setError(errorMessage);
@@ -246,8 +196,8 @@ export default function Home() {
       // Track failed recipe adaptation
       trackRecipeAdaptation({
         method: imageFile ? 'image' : 'text',
-        dietaryRestrictions,
-        allergies,
+        dietaryRestrictionCount: dietaryRestrictions.length,
+        allergyCount: allergies.length,
         hasImage: !!imageFile,
         success: false,
         error: errorMessage,
@@ -337,10 +287,11 @@ export default function Home() {
 
               {/* Camera Container */}
               {showCamera && (
-                <div className="border-2 border-white/30 rounded-xl p-6 bg-black/30">
-                  <div id="camera-container" className="text-center">
-                    <p className="text-white/70 mb-4">Camera is starting...</p>
-                    {/* Camera feed will be inserted here */}
+                <div className="border-2 border-white/30 rounded-xl p-6 bg-black/30 space-y-4">
+                  <video ref={videoRef} autoPlay playsInline muted className="w-full max-h-96 rounded-xl object-cover" />
+                  <div className="flex gap-4 justify-center">
+                    <button type="button" onClick={capturePhoto} className="px-6 py-3 bg-red-500 text-white rounded-lg">Capture Photo</button>
+                    <button type="button" onClick={stopCamera} className="px-6 py-3 bg-gray-500 text-white rounded-lg">Cancel</button>
                   </div>
                 </div>
               )}
@@ -405,22 +356,14 @@ export default function Home() {
               whileTap={{ scale: 0.98 }}
               data-track="adapt_recipe"
               data-category="Recipe"
-              className={`w-full ${
-                abTestConfig?.style === 'solid' 
-                  ? 'bg-orange-600 hover:bg-orange-700' 
-                  : abTestConfig?.style === 'outline'
-                  ? 'bg-transparent border-2 border-orange-500 text-orange-500 hover:bg-orange-500 hover:text-white'
-                  : 'bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700'
-              } text-white font-semibold ${
-                abTestConfig?.size === 'medium' ? 'py-3 px-4' : 'py-4 px-6'
-              } rounded-xl disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 flex items-center justify-center space-x-2 shadow-lg`}
-            >
+              className="w-full bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700 text-white font-semibold py-4 px-6 rounded-xl disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 flex items-center justify-center space-x-2 shadow-lg"
+              >
               {isLoading ? (
                 <LoadingSpinner />
               ) : (
                 <>
                   <Image src="/logo.svg" alt="Adapt" width={20} height={20} />
-                  <span>{abTestConfig?.text || 'Adapt Recipe'}</span>
+                  <span>Adapt Recipe</span>
                 </>
               )}
             </motion.button>
@@ -452,6 +395,11 @@ export default function Home() {
                 exit={{ opacity: 0, y: -20 }}
                 className="mt-8"
               >
+                {result.allergies.length > 0 && (
+                  <p className="mb-4 p-4 bg-amber-500/20 border border-amber-500/30 rounded-xl text-amber-100">
+                    AI can miss allergens. Check every ingredient and label before cooking.
+                  </p>
+                )}
                 <Suspense fallback={<div className="h-64 bg-white/10 rounded-xl animate-pulse" />}>
                   <RecipeCard result={result} />
                 </Suspense>
@@ -485,7 +433,7 @@ export default function Home() {
       </motion.footer>
       
       {/* Performance Dashboard */}
-      <PerformanceDashboard />
+      {process.env.NODE_ENV === 'development' && <PerformanceDashboard />}
     </div>
   );
 }

@@ -5,8 +5,14 @@ import { createStackNavigator } from '@react-navigation/stack';
 import { StatusBar } from 'expo-status-bar';
 import HomeScreen from './src/screens/HomeScreen';
 import RecipeResultScreen from './src/screens/RecipeResultScreen';
+import { RecipeResponse } from './src/types';
 
-const Stack = createStackNavigator();
+type RootStackParamList = {
+  Home: undefined;
+  RecipeResult: { result: RecipeResponse };
+};
+
+const Stack = createStackNavigator<RootStackParamList>();
 
 export default function App() {
   return (

@@ -36,4 +36,3 @@ AI-powered recipe adaptation for dietary restrictions. Transform any recipe to f
 - **Backend**: FastAPI (Python)
 - **AI**: OpenAI GPT-4o-mini
 - **Frontend**: HTML/CSS/JavaScript
-- **Templates**: Jinja2

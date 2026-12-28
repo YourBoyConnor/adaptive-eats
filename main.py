@@ -1,15 +1,15 @@
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi import UploadFile, File, Form
-from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 import warnings
 import openai
 import os
-from typing import List, Optional
+import base64
+from typing import List
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
 # Suppress the Pydantic V1 compatibility warning
 warnings.filterwarnings("ignore", message="Core Pydantic V1 functionality isn't compatible with Python 3.14 or greater.")
@@ -33,11 +33,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Templates
-templates = Jinja2Templates(directory="templates")
-
 # Initialize OpenAI (you'll need to set OPENAI_API_KEY environment variable)
 client = openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+
+def client_ip(request: Request) -> str:
+    return request.headers.get("x-real-ip") or request.client.host
+
+limiter = Limiter(key_func=client_ip)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 class RecipeRequest(BaseModel):
     recipe_text: str
@@ -52,31 +58,54 @@ class RecipeResponse(BaseModel):
     substitutions_made: List[str]
     nutrition_facts: List[str] = []
 
-# Dietary restriction options
-DIETARY_OPTIONS = [
-    "vegan",
-    "vegetarian", 
-    "gluten-free",
-    "keto",
-    "paleo",
-    "dairy-free",
-    "nut-free",
-    "low-sodium",
-    "diabetic-friendly",
-]
+class AIRecipe(BaseModel):
+    title: str
+    ingredients: List[str]
+    instructions: List[str]
+    notes: List[str]
+    substitutions: List[str]
+    nutrition: List[str]
 
-ALLERGY_OPTIONS = [
-    "peanuts",
-    "tree-nuts",
-    "shellfish",
-    "fish",
-    "eggs",
-    "milk",
-    "soy",
-    "wheat",
-    "sesame",
-    "sulfites",
-]
+FORMAT_RULES = (
+    "Adapt ONLY for the restrictions and allergens the user listed. "
+    "Give one definite choice per ingredient, with no 'or' alternatives. "
+    "Name the exact type of every oil, butter, milk, flour and sauce, and make "
+    "sure each one is safe for the user's allergens. "
+    "Never add a common allergen (peanuts, tree nuts, milk, eggs, wheat, soy, "
+    "fish, shellfish, sesame) that the original or standard recipe doesn't contain. "
+    "Substitutions must look like '<original> -> <replacement>', and list only "
+    "swaps actually used in the ingredients. If there are none, return an empty list. "
+    "The last note must start with 'Contains:' and list every common allergen in "
+    "the finished recipe, including those hidden in ingredients such as mayonnaise "
+    "(eggs), soy sauce (soy, wheat) and bread (wheat). "
+    "Nutrition is per serving, one entry each, like 'Calories: 350 kcal', for: "
+    "Calories, Protein, Carbs, Fat, Fiber, Sugar, Sodium, Servings. "
+    "Do not number the instructions."
+)
+
+def ask_ai(model: str, messages: list) -> tuple[str, List[str], List[str]]:
+    try:
+        response = client.chat.completions.parse(
+            model=model,
+            messages=messages,
+            response_format=AIRecipe,
+            max_tokens=2000,
+            temperature=0.2,
+        )
+        recipe = response.choices[0].message.parsed
+        if recipe is None:
+            raise ValueError("model returned no recipe")
+    except Exception as e:
+        print(f"AI error: {e}")
+        raise HTTPException(502, "Recipe service unavailable, try again later")
+
+    lines = [f"Title: {recipe.title}", "", "Ingredients:"]
+    lines += [f"- {i}" for i in recipe.ingredients]
+    lines += ["", "Instructions:"]
+    lines += [f"{n}. {step}" for n, step in enumerate(recipe.instructions, 1)]
+    if recipe.notes:
+        lines += ["", "Notes:"] + [f"- {n}" for n in recipe.notes]
+    return "\n".join(lines), recipe.substitutions, recipe.nutrition
 
 def adapt_recipe_with_ai(recipe_text: str, dietary_restrictions: List[str], allergies: List[str]) -> tuple[str, List[str], List[str]]:
     """
@@ -105,97 +134,13 @@ def adapt_recipe_with_ai(recipe_text: str, dietary_restrictions: List[str], alle
     Original Recipe:
     {recipe_text}
     
-    Provide the adapted recipe using these exact sections and formatting:
-    ADAPTED_RECIPE:
-    Title: <short dish name>
-    
-    Ingredients:
-    - <ingredient 1>
-    - <ingredient 2>
-    
-    Instructions:
-    1. <step 1>
-    2. <step 2>
-    
-    Notes (optional):
-    - <note>
-    
-    SUBSTITUTIONS:
-    <original> -> <replacement>
-    <original> -> <replacement>
-
-    NUTRITION (per serving):
-    Calories: <kcal>
-    Protein: <g>
-    Carbs: <g>
-    Fat: <g>
-    Fiber: <g>
-    Sugar: <g>
-    Sodium: <mg>
-    Servings: <n>
+    {FORMAT_RULES}
     """
-    
-    try:
-        response = client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=1500,
-            temperature=0.7
-        )
-        
-        content = response.choices[0].message.content or ""
 
-        # Parse sections by markers
-        text = content
-        upper_text = text.upper()
-        adapted_start = upper_text.find("ADAPTED_RECIPE:")
-        subs_start = upper_text.find("SUBSTITUTIONS")
-        nutr_start = upper_text.find("NUTRITION")
-
-        if adapted_start != -1:
-            # Find the end of the adapted recipe section
-            if subs_start != -1 and nutr_start != -1:
-                end_idx = min(subs_start, nutr_start)
-            elif subs_start != -1:
-                end_idx = subs_start
-            elif nutr_start != -1:
-                end_idx = nutr_start
-            else:
-                end_idx = len(text)
-            adapted_recipe = text[adapted_start + len("ADAPTED_RECIPE:"):end_idx].strip()
-        else:
-            adapted_recipe = text.strip()
-
-        substitutions: List[str] = []
-        if subs_start != -1:
-            # Find the end of the substitutions section
-            if nutr_start != -1:
-                subs_end = nutr_start
-            else:
-                subs_end = len(text)
-            subs_block = text[subs_start:subs_end]
-            subs_lines = subs_block.split("\n")
-            # Skip the header line
-            subs_lines = subs_lines[1:] if subs_lines else []
-            substitutions = [l.strip() for l in subs_lines if "->" in l and l.strip()]
-
-        nutrition: List[str] = []
-        if nutr_start != -1:
-            nutr_text = text[nutr_start:].split("\n", 1)[1] if "\n" in text[nutr_start:] else ""
-            nutrition = [line.strip() for line in nutr_text.split("\n") if line.strip() and not line.strip().startswith("SUBSTITUTIONS")]
-
-        # Debug logging
-        print(f"DEBUG - Adapted recipe length: {len(adapted_recipe)}")
-        print(f"DEBUG - Substitutions count: {len(substitutions)}")
-        print(f"DEBUG - Nutrition count: {len(nutrition)}")
-        print(f"DEBUG - Adapted recipe preview: {adapted_recipe[:100]}...")
-        
-        # Return adapted recipe plus parsed lists
-        return adapted_recipe, substitutions, nutrition
-        
-    except Exception as e:
-        return f"Error adapting recipe: {str(e)}", [], []
-
+    return ask_ai(
+        os.getenv("TEXT_MODEL", "gpt-4o-mini"),
+        [{"role": "user", "content": prompt}],
+    )
 
 def generate_recipe_from_image_with_ai(image_data_url: str, dietary_restrictions: List[str], allergies: List[str]) -> tuple[str, List[str], List[str]]:
     """
@@ -238,187 +183,74 @@ def generate_recipe_from_image_with_ai(image_data_url: str, dietary_restrictions
         "List substitutions by comparing the adapted recipe you produce to that baseline.\n"
         "Substitutions MUST be in the form '<baseline ingredient> -> <adapted ingredient>'.\n"
         "Example: 'Beef tenderloin -> Portobello mushroom' (not 'Portobello -> zucchini').\n\n"
-        "Use these exact sections and formatting:\n"
-        "ADAPTED_RECIPE:\n"
-        "Title: <short dish name>\n\n"
-        "Ingredients:\n"
-        "- <ingredient 1>\n"
-        "- <ingredient 2>\n\n"
-        "Instructions:\n"
-        "1. <step 1>\n"
-        "2. <step 2>\n\n"
-        "Notes (optional):\n"
-        "- <note>\n\n"
-        "SUBSTITUTIONS (vs baseline):\n"
-        "<baseline> -> <adapted>\n"
-        "<baseline> -> <adapted>\n\n"
-        "NUTRITION (per serving):\n"
-        "Calories: <kcal>\n"
-        "Protein: <g>\n"
-        "Carbs: <g>\n"
-        "Fat: <g>\n"
-        "Fiber: <g>\n"
-        "Sugar: <g>\n"
-        "Sodium: <mg>\n"
-        "Servings: <n>\n"
+        f"{FORMAT_RULES}"
     )
 
-    try:
-        response = client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[
-                {"role": "system", "content": system_text},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": user_text},
-                        {"type": "image_url", "image_url": {"url": image_data_url}},
-                    ],
-                },
-            ],
-            max_tokens=1200,
-            temperature=0.7,
-        )
-
-        content = response.choices[0].message.content or ""
-
-        text = content
-        upper_text = text.upper()
-        adapted_start = upper_text.find("ADAPTED_RECIPE:")
-        subs_start = upper_text.find("SUBSTITUTIONS")
-        nutr_start = upper_text.find("NUTRITION")
-
-        if adapted_start != -1:
-            # Find the end of the adapted recipe section
-            if subs_start != -1 and nutr_start != -1:
-                end_idx = min(subs_start, nutr_start)
-            elif subs_start != -1:
-                end_idx = subs_start
-            elif nutr_start != -1:
-                end_idx = nutr_start
-            else:
-                end_idx = len(text)
-            adapted_recipe = text[adapted_start + len("ADAPTED_RECIPE:"):end_idx].strip()
-        else:
-            adapted_recipe = text.strip()
-
-        substitutions: List[str] = []
-        if subs_start != -1:
-            # Find the end of the substitutions section
-            if nutr_start != -1:
-                subs_end = nutr_start
-            else:
-                subs_end = len(text)
-            subs_block = text[subs_start:subs_end]
-            subs_lines = subs_block.split("\n")
-            # Skip the header line
-            subs_lines = subs_lines[1:] if subs_lines else []
-            substitutions = [l.strip() for l in subs_lines if "->" in l and l.strip()]
-
-        nutrition: List[str] = []
-        if nutr_start != -1:
-            nutr_text = text[nutr_start:].split("\n", 1)[1] if "\n" in text[nutr_start:] else ""
-            nutrition = [line.strip() for line in nutr_text.split("\n") if line.strip() and not line.strip().startswith("SUBSTITUTIONS")]
-
-        # Debug logging
-        print(f"DEBUG - Adapted recipe length: {len(adapted_recipe)}")
-        print(f"DEBUG - Substitutions count: {len(substitutions)}")
-        print(f"DEBUG - Nutrition count: {len(nutrition)}")
-        print(f"DEBUG - Adapted recipe preview: {adapted_recipe[:100]}...")
-        
-        return adapted_recipe, substitutions, nutrition
-
-    except Exception as e:
-        return f"Error generating recipe from image: {str(e)}", [], []
-
-@app.get("/", response_class=HTMLResponse)
-async def read_root(request: Request):
-    return templates.TemplateResponse(request, "index.html", {
-        "dietary_options": DIETARY_OPTIONS,
-        "allergy_options": ALLERGY_OPTIONS
-    })
-
+    return ask_ai(
+        os.getenv("VISION_MODEL", "gpt-4o-mini"),
+        [
+            {"role": "system", "content": system_text},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": user_text},
+                    {"type": "image_url", "image_url": {"url": image_data_url}},
+                ],
+            },
+        ],
+    )
+    
 @app.get("/health")
 async def health_check():
     return {"status": "healthy", "message": "AdaptiveEats API is running"}
 
-@app.options("/health")
-async def health_check_options():
-    return {"message": "OK"}
-
-@app.options("/adapt-recipe")
-async def adapt_recipe_options():
-    return {"message": "OK"}
-
 @app.post("/adapt-recipe", response_model=RecipeResponse)
-def adapt_recipe(request: RecipeRequest):
-    """
-    Adapt a recipe for a specific dietary restriction
-    """
-    if not request.dietary_restrictions and not request.allergies:
-        # No adaptation requested; just echo back the original as the adapted
-        adapted_recipe, substitutions, nutrition = request.recipe_text, [], []
+@limiter.limit("10/minute")
+def adapt_recipe(request: Request, body: RecipeRequest):
+    if not body.dietary_restrictions and not body.allergies:
+        adapted_recipe, substitutions, nutrition = body.recipe_text, [], []
     else:
         adapted_recipe, substitutions, nutrition = adapt_recipe_with_ai(
-            request.recipe_text,
-            request.dietary_restrictions,
-            request.allergies,
+            body.recipe_text, body.dietary_restrictions, body.allergies
         )
-    
     return RecipeResponse(
-        original_recipe=request.recipe_text,
+        original_recipe=body.recipe_text,
         adapted_recipe=adapted_recipe,
-        dietary_restrictions=request.dietary_restrictions,
-        allergies=request.allergies,
+        dietary_restrictions=body.dietary_restrictions,
+        allergies=body.allergies,
         substitutions_made=substitutions,
         nutrition_facts=nutrition,
     )
 
-
-@app.options("/adapt-from-image")
-async def adapt_from_image_options():
-    return {"message": "OK"}
-
 @app.post("/adapt-from-image", response_model=RecipeResponse)
+@limiter.limit("10/minute")
 async def adapt_from_image(
+    request: Request,
     file: UploadFile = File(...),
     dietary_restrictions: List[str] = Form([]),
     allergies: List[str] = Form([]),
 ):
-    """
-    Accept an image upload and generate a suitable recipe adapted to the given restriction.
-    """
-    try:
-        content = await file.read()
-        mime_type = file.content_type or "image/jpeg"
-        import base64
+    if not (file.content_type or "").startswith("image/"):
+        raise HTTPException(415, "Please upload an image")
+    content = await file.read(MAX_IMAGE_BYTES + 1)
+    if len(content) > MAX_IMAGE_BYTES:
+        raise HTTPException(413, "Image must be under 5 MB")
 
-        b64 = base64.b64encode(content).decode("utf-8")
-        data_url = f"data:{mime_type};base64,{b64}"
-
-        adapted_recipe, substitutions, nutrition = await run_in_threadpool(
-            generate_recipe_from_image_with_ai,
-            data_url,
-            dietary_restrictions,
-            allergies,
-        )
-
-        return RecipeResponse(
-            original_recipe="",
-            adapted_recipe=adapted_recipe,
-            dietary_restrictions=dietary_restrictions,
-            allergies=allergies,
-            substitutions_made=substitutions,
-            nutrition_facts=nutrition,
-        )
-    except Exception as e:
-        return RecipeResponse(
-            original_recipe="",
-            adapted_recipe=f"Error processing image: {str(e)}",
-            dietary_restrictions=[],
-            allergies=[],
-            substitutions_made=[],
-        )
+    b64 = base64.b64encode(content).decode("utf-8")
+    adapted_recipe, substitutions, nutrition = await run_in_threadpool(
+        generate_recipe_from_image_with_ai,
+        f"data:{file.content_type};base64,{b64}",
+        dietary_restrictions,
+        allergies,
+    )
+    return RecipeResponse(
+        original_recipe="",
+        adapted_recipe=adapted_recipe,
+        dietary_restrictions=dietary_restrictions,
+        allergies=allergies,
+        substitutions_made=substitutions,
+        nutrition_facts=nutrition,
+    )
 
 if __name__ == "__main__":
     import uvicorn

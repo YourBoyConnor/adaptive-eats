@@ -80,8 +80,8 @@ class Analytics {
   // Track recipe adaptation events
   trackRecipeAdaptation(data: {
     method: 'text' | 'image';
-    dietaryRestrictions: string[];
-    allergies: string[];
+    dietaryRestrictionCount: number;
+    allergyCount: number;
     hasImage: boolean;
     success: boolean;
     error?: string;
@@ -89,14 +89,12 @@ class Analytics {
   }) {
     this.track('recipe_adaptation', {
       method: data.method,
-      dietary_restrictions: data.dietaryRestrictions,
-      allergies: data.allergies,
       has_image: data.hasImage,
       success: data.success,
       error: data.error,
       duration: data.duration,
-      dietary_restrictions_count: data.dietaryRestrictions.length,
-      allergies_count: data.allergies.length,
+      dietary_restrictions_count: data.dietaryRestrictionCount,
+      allergies_count: data.allergyCount,
     });
   }
 

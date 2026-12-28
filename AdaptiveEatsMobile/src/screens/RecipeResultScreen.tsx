@@ -62,16 +62,6 @@ interface Props {
 export default function RecipeResultScreen({ navigation, route }: Props) {
   const { result } = route.params;
   
-  // Debug logging
-  console.log('RecipeResultScreen received data:', {
-    adapted_recipe_preview: result.adapted_recipe?.substring(0, 100) + '...',
-    substitutions_count: result.substitutions_made?.length || 0,
-    nutrition_count: result.nutrition_facts?.length || 0,
-    substitutions: result.substitutions_made,
-    nutrition: result.nutrition_facts
-  });
-  
-  
   // Animation values
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(50)).current;
@@ -85,7 +75,7 @@ export default function RecipeResultScreen({ navigation, route }: Props) {
     
     // Track screen transition performance
     const trackTransition = performanceMonitor.trackScreenTransition('RecipeResult');
-    trackTransition();
+    trackTransition?.();
     
     Animated.parallel([
       Animated.timing(fadeAnim, {
@@ -170,6 +160,14 @@ export default function RecipeResultScreen({ navigation, route }: Props) {
             <Text style={styles.title}>Recipe Adapted!</Text>
             <Text style={styles.subtitle}>Your personalized recipe is ready</Text>
           </View>
+
+          {result.allergies?.length > 0 && (
+            <View style={[styles.infoCard, { backgroundColor: 'rgba(245, 158, 11, 0.3)' }]}>
+              <Text style={{ color: '#fff', fontSize: 15, lineHeight: 20 }}>
+                AI can miss allergens. Check every ingredient and label before cooking.
+              </Text>
+            </View>
+          )}
           
           <View style={styles.recipeCard}>
             <Text style={styles.cardTitle}>📝 Adapted Recipe</Text>

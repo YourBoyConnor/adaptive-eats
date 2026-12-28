@@ -9,7 +9,6 @@ import { onCLS, onINP, onFCP, onLCP, onTTFB } from 'web-vitals';
 declare global {
   interface Window {
     gtag?: (command: string, targetId: string, config?: Record<string, unknown>) => void;
-    trackRecipeAdaptation?: (data: { method: string; dietaryRestrictions: string[]; allergies: string[]; hasImage: boolean; success: boolean; error?: string }) => void;
   }
 }
 
@@ -83,29 +82,6 @@ export function AnalyticsProvider() {
     document.addEventListener('click', trackUserInteraction);
     document.addEventListener('submit', trackUserInteraction);
 
-    // Track recipe adaptation events
-    const trackRecipeAdaptation = (data: { method: string; dietaryRestrictions: string[]; allergies: string[]; hasImage: boolean; success: boolean; error?: string }) => {
-      if (typeof window !== 'undefined' && window.gtag) {
-        window.gtag('event', 'recipe_adaptation', {
-          event_category: 'Recipe',
-          event_label: data.method, // 'text' or 'image'
-          value: data.dietaryRestrictions?.length || 0,
-          custom_parameters: {
-            dietary_restrictions: data.dietaryRestrictions?.join(',') || '',
-            allergies: data.allergies?.join(',') || '',
-            has_image: data.hasImage ? 'yes' : 'no',
-          },
-        });
-      }
-    };
-
-    // Expose tracking function globally for use in components
-    if (typeof window !== 'undefined') {
-      window.trackRecipeAdaptation = trackRecipeAdaptation;
-    }
-
-    // Error monitoring is handled by the ErrorMonitoring class
-
     // Cleanup
     return () => {
       window.removeEventListener('popstate', handleRouteChange);
@@ -136,8 +112,8 @@ export const trackEvent = (action: string, category: string = 'User Interaction'
 // Utility function to track recipe adaptations
 export const trackRecipeAdaptation = (data: {
   method: 'text' | 'image';
-  dietaryRestrictions: string[];
-  allergies: string[];
+  dietaryRestrictionCount: number; 
+  allergyCount: number; 
   hasImage: boolean;
   success: boolean;
   error?: string;
@@ -146,13 +122,10 @@ export const trackRecipeAdaptation = (data: {
     window.gtag('event', data.success ? 'recipe_adaptation_success' : 'recipe_adaptation_error', {
       event_category: 'Recipe',
       event_label: data.method,
-      value: data.dietaryRestrictions.length,
-      custom_parameters: {
-        dietary_restrictions: data.dietaryRestrictions.join(','),
-        allergies: data.allergies.join(','),
-        has_image: data.hasImage ? 'yes' : 'no',
-        error_message: data.error || '',
-      },
+      dietary_restriction_count: data.dietaryRestrictionCount,
+      allergy_count: data.allergyCount,
+      has_image: data.hasImage ? 'yes' : 'no',
+      error_message: data.error || '',
     });
   }
 };

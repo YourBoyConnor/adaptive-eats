@@ -166,39 +166,26 @@ export default function HomeScreen({ navigation }: Props) {
     }).start();
   };
 
-  const animatePulse = () => {
-    Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, {
-          toValue: 1.1,
-          duration: 1000,
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulseAnim, {
-          toValue: 1,
-          duration: 1000,
-          useNativeDriver: true,
-        }),
-      ])
-    ).start();
-  };
-
-  // Start animations on mount
   useEffect(() => {
-    // Track screen view
     analytics.trackScreenView('Home');
-    
-    // Track app performance
-    const { trackReady, trackFirstRender } = performanceMonitor.trackAppStart();
-    trackFirstRender();
-    
+    performanceMonitor.trackAppStart()?.trackFirstRender();
     animateIn();
-    if (isLoading) {
-      animatePulse();
-    }
-    
-    // Track memory usage
     performanceMonitor.trackMemoryUsage();
+  }, []);
+
+  useEffect(() => {
+    if (!isLoading) return;
+    const pulse = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, { toValue: 1.1, duration: 1000, useNativeDriver: true }),
+        Animated.timing(pulseAnim, { toValue: 1, duration: 1000, useNativeDriver: true }),
+      ])
+    );
+    pulse.start();
+    return () => {
+      pulse.stop();
+      pulseAnim.setValue(1);
+    };
   }, [isLoading]);
 
   // Animate image when it appears
@@ -217,10 +204,12 @@ export default function HomeScreen({ navigation }: Props) {
   };
 
   const addAllergy = (name: string) => {
-    if (name.trim() && !allergies.find(a => a.name.toLowerCase() === name.trim().toLowerCase())) {
-      setAllergies(prev => [...prev, { id: Date.now().toString(), name: name.trim() }]);
-      setNewAllergy('');
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    if (!allergies.some(a => a.name.toLowerCase() === trimmed.toLowerCase())) {
+      setAllergies(prev => [...prev, { id: Date.now().toString(), name: trimmed }]);
     }
+    setNewAllergy('');
   };
 
   const removeAllergy = (id: string) => {
@@ -249,7 +238,7 @@ export default function HomeScreen({ navigation }: Props) {
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
         aspect: [4, 3],
-        quality: 1,
+        quality: 0.5,
       });
 
       if (!result.canceled && result.assets && result.assets.length > 0) {
@@ -281,7 +270,7 @@ export default function HomeScreen({ navigation }: Props) {
       const result = await ImagePicker.launchCameraAsync({
         allowsEditing: true,
         aspect: [4, 3],
-        quality: 1,
+        quality: 0.5,
       });
 
       if (!result.canceled && result.assets && result.assets.length > 0) {
@@ -301,6 +290,11 @@ export default function HomeScreen({ navigation }: Props) {
   const handleSubmit = async () => {
     animateButtonPress();
     
+    if (newAllergy.trim()) {
+      Alert.alert('Allergy not added', `Tap + to add "${newAllergy.trim()}", or clear the box first.`);
+      return;
+    }
+
     if (!recipe.trim() && !imageUri) {
       Alert.alert('Error', 'Please enter a recipe or choose an image.');
       return;
@@ -331,7 +325,6 @@ export default function HomeScreen({ navigation }: Props) {
     const trackAPICall = performanceMonitor.trackAPICall('adapt-recipe');
 
     try {
-      console.log('API_BASE_URL:', API_BASE_URL);
       let response;
 
       if (imageUri) {
@@ -349,7 +342,6 @@ export default function HomeScreen({ navigation }: Props) {
         });
 
         const imageUrl = `${API_BASE_URL}/adapt-from-image`;
-        console.log('Image upload URL:', imageUrl);
         response = await fetch(imageUrl, {
           method: 'POST',
           body: formData,
@@ -357,7 +349,6 @@ export default function HomeScreen({ navigation }: Props) {
         });
       } else {
         const recipeUrl = `${API_BASE_URL}/adapt-recipe`;
-        console.log('Recipe URL:', recipeUrl);
         response = await fetch(recipeUrl, {
           method: 'POST',
           headers: {
@@ -372,19 +363,15 @@ export default function HomeScreen({ navigation }: Props) {
       }
 
       if (!response.ok) {
-        const errorText = await response.text();
-        console.log('API Error Response:', errorText);
-        throw new Error(`Failed to adapt recipe: ${response.status} ${response.statusText}`);
+        const body = await response.json().catch(() => ({}));
+        const message = typeof body.detail === 'string' ? body.detail : body.error;
+        throw new Error(message || 'Failed to adapt recipe');
       }
 
       const data: RecipeResponse = await response.json();
       
-      // Debug logging
-      console.log('Raw API response:', JSON.stringify(data, null, 2));
-      
       // Validate the response structure
       if (!data.adapted_recipe) {
-        console.log('Invalid response structure:', data);
         throw new Error('Invalid response: missing adapted_recipe');
       }
       
@@ -397,26 +384,18 @@ export default function HomeScreen({ navigation }: Props) {
         data.nutrition_facts = [];
       }
       
-      console.log('Parsed data successfully:', {
-        adapted_recipe_preview: data.adapted_recipe?.substring(0, 100) + '...',
-        substitutions_count: data.substitutions_made?.length || 0,
-        nutrition_count: data.nutrition_facts?.length || 0,
-        substitutions: data.substitutions_made,
-        nutrition: data.nutrition_facts
-      });
-      
       // Track successful recipe adaptation
       const duration = Date.now() - startTime;
       analytics.trackRecipeAdaptation({
         method: imageUri ? 'image' : 'text',
-        dietaryRestrictions: restrictions,
-        allergies: allergies.map(a => a.name),
+        dietaryRestrictionCount: restrictions.length,
+        allergyCount: allergies.length,
         hasImage: !!imageUri,
         success: true,
         duration,
       });
       
-      trackAPICall(true);
+      trackAPICall?.(true);
       navigation.navigate('RecipeResult', { result: data });
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'An error occurred';
@@ -426,8 +405,8 @@ export default function HomeScreen({ navigation }: Props) {
       const duration = Date.now() - startTime;
       analytics.trackRecipeAdaptation({
         method: imageUri ? 'image' : 'text',
-        dietaryRestrictions: restrictions,
-        allergies: allergies.map(a => a.name),
+        dietaryRestrictionCount: restrictions.length,
+        allergyCount: allergies.length,
         hasImage: !!imageUri,
         success: false,
         error: errorMessage,
@@ -437,7 +416,7 @@ export default function HomeScreen({ navigation }: Props) {
       // Capture API error
       errorMonitoring.captureAPIError('adapt-recipe', error instanceof Error ? error : new Error(errorMessage), duration);
       
-      trackAPICall(false, errorMessage);
+      trackAPICall?.(false, errorMessage);
     } finally {
       setIsLoading(false);
     }
